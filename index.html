@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Дроны — Алматы (Leaflet + CDN)</title>
+
+    <!-- Leaflet CSS (CDN) -->
+    <link
+            rel="stylesheet"
+            href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
+    />
+
+    <style>
+        html, body { height: 100%; margin: 0; }
+        #map { height: 100%; }
+        .panel {
+            position: absolute;
+            top: 10px; left: 10px;
+            z-index: 1000;
+            background: rgba(255,255,255,0.95);
+            box-shadow: 0 6px 18px rgba(0,0,0,0.2);
+            border-radius: 12px;
+            padding: 12px;
+            width: 360px;
+            font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+            font-size: 14px;
+            backdrop-filter: blur(4px);
+        }
+        .panel h3 {
+            margin: 0 0 8px 0;
+            font-size: 16px;
+        }
+        .row { display: flex; gap: 8px; margin-bottom: 8px; }
+        .row > * { flex: 1; }
+        input[type="text"] {
+            padding: 8px 10px;
+            border-radius: 8px;
+            border: 1px solid #ddd;
+            outline: none;
+        }
+        button {
+            padding: 8px 10px;
+            border: none;
+            border-radius: 10px;
+            background: #0d6efd;
+            color: white;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        button:disabled { opacity: 0.6; cursor: default; }
+        .btn-secondary { background: #6c757d; }
+        .btn-danger { background: #dc3545; }
+        .btn-warning { background: #f59e0b; color: #111; }
+        .hint { color: #555; line-height: 1.35; }
+        .kpi {
+            display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px;
+        }
+        .kpi div {
+            background: #f6f7f9; border-radius: 8px; padding: 6px 8px;
+            border: 1px solid #eee;
+        }
+        .speed { display: flex; align-items: center; gap: 8px; }
+        .badge {
+            display: inline-block; padding: 2px 8px; border-radius: 999px; background: #eef2ff; color: #1e3a8a; font-size: 12px;
+        }
+        .legend { margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap; }
+        .legend span { font-size: 12px; color: #444; }
+        .dot { width: 10px; height: 10px; display: inline-block; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+        .home { background: #16a34a; }
+        .wp { background: #0ea5e9; }
+        .prog { background: #f59e0b; }
+        .route { background: #0d6efd; }
+    </style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<div class="panel">
+    <h3>Интерфейс дронов · Алматы <span class="badge">демо</span></h3>
+
+    <div class="row">
+        <input id="home-input" type="text" value="Муратбаева 23/1, Алматы"
+               placeholder="Адрес точки взлёта" />
+        <button id="home-btn" title="Установить точку взлёта">Установить</button>
+    </div>
+
+    <div class="row">
+        <button id="start-btn">Старт</button>
+        <button id="pause-btn" class="btn-warning" disabled>Пауза</button>
+        <button id="resume-btn" class="btn-secondary" disabled>Продолжить</button>
+    </div>
+
+    <div class="row">
+        <button id="undo-btn" class="btn-secondary">Отменить точку</button>
+        <button id="reset-btn" class="btn-danger">Сброс</button>
+    </div>
+
+    <div class="row speed">
+        <label for="speed">Скорость (м/с):</label>
+        <input id="speed" type="range" min="5" max="60" step="1" value="20" />
+        <span id="speed-val">20</span>
+    </div>
+
+    <div class="kpi">
+        <div><b>Точек:</b> <span id="kpi-wp">0</span></div>
+        <div><b>Длина:</b> <span id="kpi-len">0 м</span></div>
+    </div>
+
+    <div class="legend">
+        <span><i class="dot home"></i>Взлёт</span>
+        <span><i class="dot wp"></i>Точки</span>
+        <span><i class="dot route"></i>Маршрут</span>
+        <span><i class="dot prog"></i>Прогресс</span>
+    </div>
+
+    <p class="hint">
+        Кликни по карте, чтобы поставить точки маршрута. <br/>
+        Нажми <b>Старт</b> — дрон пролетит все точки и <b>автоматически вернётся</b> к точке взлёта.
+    </p>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script>
+    (function() {
+        const map = L.map('map', { zoomControl: true }).setView([43.238949, 76.889709], 13);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '© OpenStreetMap'
+        }).addTo(map);
+
+        const homeInput  = document.getElementById('home-input');
+        const homeBtn    = document.getElementById('home-btn');
+        const startBtn   = document.getElementById('start-btn');
+        const pauseBtn   = document.getElementById('pause-btn');
+        const resumeBtn  = document.getElementById('resume-btn');
+        const undoBtn    = document.getElementById('undo-btn');
+        const resetBtn   = document.getElementById('reset-btn');
+        const speedRange = document.getElementById('speed');
+        const speedVal   = document.getElementById('speed-val');
+        const kpiWp      = document.getElementById('kpi-wp');
+        const kpiLen     = document.getElementById('kpi-len');
+
+
+        const markersLayer = L.featureGroup().addTo(map);
+        const routeLayer   = L.featureGroup().addTo(map);
+        const progressLayer= L.featureGroup().addTo(map);
+
+
+        const routeStyle = { color: '#0d6efd', weight: 4, opacity: 0.9 };
+        const progressStyle = { color: '#f59e0b', weight: 5, opacity: 0.9 };
+
+
+        let homeLatLng = null;
+        let waypointLatLngs = [];
+        let waypointMarkers = [];
+        let routePolyline = null;
+        let progressPolyline = null;
+        let droneMarker = null;
+        let anim = null;
+        let isFlying = false;
+
+
+        const homeIcon = L.divIcon({
+            className: 'home-icon',
+            html: '<div style="background:#16a34a;color:#fff;border-radius:10px;padding:3px 6px;border:2px solid #0f7a3a;">Взлёт</div>',
+            iconSize: [50, 20],
+            iconAnchor: [25, 20]
+        });
+        const wpIcon = (n) => L.divIcon({
+            className: 'wp-icon',
+            html: `<div style="background:#0ea5e9;color:#fff;border-radius:50%;width:26px;height:26px;display:flex;align-items:center;justify-content:center;border:2px solid #0369a1;font-weight:600;">${n}</div>`,
+            iconSize: [26, 26],
+            iconAnchor: [13, 26]
+        });
+        const droneIcon = L.divIcon({
+            className: 'drone-icon',
+            html: '<div style="font-size:22px; transform: translate(-2px,-6px);">🚁</div>',
+            iconSize: [22, 22],
+            iconAnchor: [11, 11]
+        });
+
+        function setHome(latlng, pan=true) {
+            markersLayer.eachLayer(l => {
+                if (l.options && l.options._isHome) markersLayer.removeLayer(l);
+            });
+            homeLatLng = L.latLng(latlng);
+            const m = L.marker(homeLatLng, { icon: homeIcon });
+            m.options._isHome = true;
+            m.addTo(markersLayer).bindPopup('<b>Точка взлёта</b>');
+            if (pan) map.setView(homeLatLng, 16);
+            rebuildRoute();
+        }
+
+        async function geocodeAddress(q) {
+            const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&addressdetails=1&accept-language=ru&q=${encodeURIComponent(q)}`;
+            const r = await fetch(url, { headers: { 'User-Agent': 'DroneDemo/1.0 (edu)' }});
+            if (!r.ok) throw new Error('Geocoding error');
+            const data = await r.json();
+            if (!data || !data[0]) throw new Error('Address not found');
+            return L.latLng(parseFloat(data[0].lat), parseFloat(data[0].lon));
+        }
+
+        function metersToPretty(m) {
+            if (m < 1000) return `${Math.round(m)} м`;
+            return `${(m/1000).toFixed(2)} км`;
+        }
+
+        function totalLength(latlngs) {
+            let s = 0;
+            for (let i=1;i<latlngs.length;i++) s += map.distance(latlngs[i-1], latlngs[i]);
+            return s;
+        }
+
+        function clearWaypoints() {
+            waypointLatLngs = [];
+            waypointMarkers.forEach(m => markersLayer.removeLayer(m));
+            waypointMarkers = [];
+        }
+
+        function rebuildRoute() {
+            routeLayer.clearLayers();
+            progressLayer.clearLayers();
+            if (progressPolyline) progressPolyline = null;
+            if (!homeLatLng) return;
+
+            const display = [homeLatLng, ...waypointLatLngs];
+            if (display.length > 1) {
+                routePolyline = L.polyline(display, routeStyle).addTo(routeLayer);
+                kpiLen.textContent = metersToPretty(totalLength(display));
+            } else {
+                routePolyline = null;
+                kpiLen.textContent = '0 м';
+            }
+            kpiWp.textContent = String(waypointLatLngs.length);
+        }
+
+        function addWaypoint(latlng) {
+            const idx = waypointLatLngs.length + 1;
+            waypointLatLngs.push(L.latLng(latlng));
+            const m = L.marker(latlng, { icon: wpIcon(idx) }).addTo(markersLayer);
+            m.bindPopup(`<b>Точка ${idx}</b>`);
+            waypointMarkers.push(m);
+            rebuildRoute();
+        }
+
+        function undoWaypoint() {
+            if (!waypointLatLngs.length) return;
+            waypointLatLngs.pop();
+            const m = waypointMarkers.pop();
+            if (m) markersLayer.removeLayer(m);
+            rebuildRoute();
+        }
+
+        function resetAll() {
+            stopFlight();
+            clearWaypoints();
+            rebuildRoute();
+        }
+
+        function buildFlightPath() {
+            if (!homeLatLng) return [];
+            const pts = [homeLatLng, ...waypointLatLngs];
+            if (waypointLatLngs.length) pts.push(homeLatLng);
+            return pts;
+        }
+
+        function startFlight() {
+            if (isFlying) return;
+            const path = buildFlightPath();
+            if (path.length < 2) {
+                alert('Добавьте хотя бы одну точку маршрута.');
+                return;
+            }
+
+            isFlying = true;
+            startBtn.disabled = true;
+            pauseBtn.disabled = false;
+            resumeBtn.disabled = true;
+            homeBtn.disabled = true;
+            undoBtn.disabled = true;
+            resetBtn.disabled = true;
+
+            progressLayer.clearLayers();
+            progressPolyline = L.polyline([path[0]], progressStyle).addTo(progressLayer);
+
+            if (droneMarker) { map.removeLayer(droneMarker); }
+            droneMarker = L.marker(path[0], { icon: droneIcon }).addTo(progressLayer);
+
+            const segments = [];
+            for (let i=1;i<path.length;i++) {
+                const a = path[i-1], b = path[i];
+                const d = map.distance(a, b);
+                segments.push({ a, b, d });
+            }
+
+            const speed = () => Number(speedRange.value);
+            let segIdx = 0;
+            let segElapsed = 0;
+            let lastTs = null;
+            let paused = false;
+            let rafId = null;
+
+            function step(ts) {
+                if (!lastTs) lastTs = ts;
+                const dt = (ts - lastTs) / 1000;
+                lastTs = ts;
+                if (!paused) {
+                    segElapsed += dt;
+                    const seg = segments[segIdx];
+                    const segDur = seg.d / speed();
+                    let t = segDur === 0 ? 1 : Math.min(1, segElapsed / segDur);
+
+                    const lat = seg.a.lat + (seg.b.lat - seg.a.lat) * t;
+                    const lng = seg.a.lng + (seg.b.lng - seg.a.lng) * t;
+                    const cur = L.latLng(lat, lng);
+
+                    droneMarker.setLatLng(cur);
+                    const arr = progressPolyline.getLatLngs();
+                    const last = arr[arr.length - 1];
+                    if (!last || cur.distanceTo(last) > 2) {
+                        progressPolyline.addLatLng(cur);
+                    }
+
+                    if (t >= 1 - 1e-6) {
+                        segIdx++;
+                        segElapsed = 0;
+                        if (segIdx >= segments.length) {
+                            finishFlight();
+                            return;
+                        } else {
+                            progressPolyline.addLatLng(segments[segIdx-1].b);
+                        }
+                    }
+                }
+                rafId = requestAnimationFrame(step);
+            }
+
+            function pause() { paused = true; }
+            function resume() { paused = false; lastTs = null; }
+
+            function stop() {
+                if (rafId) cancelAnimationFrame(rafId);
+                rafId = null;
+            }
+
+            function finishFlight() {
+                stop();
+                isFlying = false;
+                startBtn.disabled = false;
+                pauseBtn.disabled = true;
+                resumeBtn.disabled = true;
+                homeBtn.disabled = false;
+                undoBtn.disabled = false;
+                resetBtn.disabled = false;
+                if (homeLatLng) L.circle(homeLatLng, { radius: 25, color: '#16a34a', weight: 2, fillOpacity: 0.15 }).addTo(progressLayer);
+            }
+
+            anim = { pause, resume, stop: () => { stop(); finishFlight(); }, isPaused: () => paused };
+
+            requestAnimationFrame(step);
+        }
+
+        function stopFlight() {
+            if (anim) { anim.stop(); anim = null; }
+            isFlying = false;
+            startBtn.disabled = false;
+            pauseBtn.disabled = true;
+            resumeBtn.disabled = true;
+            homeBtn.disabled = false;
+            undoBtn.disabled = false;
+            resetBtn.disabled = false;
+        }
+
+        map.on('click', (e) => {
+            if (isFlying) return;
+            addWaypoint(e.latlng);
+        });
+
+        homeBtn.addEventListener('click', async () => {
+            const q = homeInput.value.trim();
+            if (!q) return;
+            homeBtn.disabled = true;
+            try {
+                const ll = await geocodeAddress(q + ', Казахстан');
+                setHome(ll, true);
+            } catch (e) {
+                alert('Не удалось найти адрес. Попробуй точнее.".');
+            } finally {
+                homeBtn.disabled = false;
+            }
+        });
+
+        startBtn.addEventListener('click', startFlight);
+        pauseBtn.addEventListener('click', () => {
+            if (anim && !anim.isPaused()) {
+                anim.pause();
+                pauseBtn.disabled = true;
+                resumeBtn.disabled = false;
+            }
+        });
+        resumeBtn.addEventListener('click', () => {
+            if (anim && anim.isPaused()) {
+                anim.resume();
+                pauseBtn.disabled = false;
+                resumeBtn.disabled = true;
+            }
+        });
+        undoBtn.addEventListener('click', undoWaypoint);
+        resetBtn.addEventListener('click', resetAll);
+
+        speedRange.addEventListener('input', () => {
+            speedVal.textContent = speedRange.value;
+        });
+
+        (async () => {
+            try {
+                const ll = await geocodeAddress('Центральный стадион, Алматы, Казахстан');
+                setHome(ll, true);
+            } catch {
+                setHome([43.238949, 76.889709], true);
+            }
+        })();
+    })();
+</script>
+
+</body>
+</html>
